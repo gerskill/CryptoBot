@@ -41,6 +41,8 @@ PAUSES = ("sniper_ar", "sniper_young", "tp1_20", "tp1_20_vl2", "score_v2",
           "anti_rug", "consensus_af")
 NOUVEAUX = ("entree_hasard", "entree_score", "entree_securite", "entree_wallets",
             "entree_acheteurs", "entree_repli", "entree_mature", "entree_consensus")
+# Bras laissés actifs par le gel de mesure du 28/11 (décision 3 de Killian).
+GEL_ACTIFS = {"baseline", "entree_hasard", "entree_score", "quality", "sniper"}
 
 
 def cand(addr="T", alpha=60.0, **kw):
@@ -187,7 +189,13 @@ class TestManifeste(unittest.TestCase):
             self.assertTrue(bras[nom].get("enabled", True), nom)
             self.assertTrue(bras[nom]["role_label"].startswith("En pause"), nom)
         actifs = [a for a in doc["arms"] if a.get("enabled", True) and not a.get("paused")]
-        self.assertEqual(len(actifs), 20)
+        if doc.get("_note_gel_mesure"):
+            # Gel de mesure du 28/11 au 12/12 (gerskill/CryptoBot#55) : seuls 5 bras restent actifs,
+            # tous figés. Hors gel, le manifeste des familles en compte 20.
+            self.assertEqual({a["name"] for a in actifs}, GEL_ACTIFS)
+            self.assertTrue(all(a.get("learning") is False for a in doc["arms"]), "apprentissage figé partout")
+        else:
+            self.assertEqual(len(actifs), 20)
         for a in actifs:
             self.assertTrue(a.get("role_label"), f"{a['name']} sans rôle lisible")
         sorties = []
