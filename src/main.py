@@ -630,7 +630,17 @@ class AlphaLoop:
         (`record_demand`, dans `_scan_all_arms`) s'accumule à chaque cycle,
         mais la décision elle-même n'a besoin d'être reconsidérée qu'au même
         rythme que le reste des ajustements automatiques du dépôt.
+
+        GEL (2026-11-29). L'agent écrit dans `config/params.json`, le fichier
+        de paramètres du TÉMOIN. Quand le témoin n'apprend pas (`learning:
+        false` dans le manifeste, gel de mesure du 28/11), ses paramètres sont
+        figés : l'agent de quota l'est aussi. Mesuré le 28/11 à 17:20 UTC : il
+        avait remonté `scan.social_max_lookups_per_cycle` de 0 à 1 en plein
+        gel, contre la décision de ne plus dépendre de Twitter.
         """
+        baseline = getattr(self, "baseline", None)
+        if baseline is not None and getattr(baseline, "learning", None) is None:
+            return
         if self.cycle_count % INACTIVITY_CHECK_EVERY != 0:
             return
         for change in self.quota_agent.recalibrate(self.budgets):
