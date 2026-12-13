@@ -12,6 +12,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -125,6 +127,34 @@ class TestDedoublonnage(unittest.TestCase):
         j, lignes, _ = self._journal()
         self.assertFalse(j.noter(token="M", symbole="S", raison="holders 3 < 75", score=None))
         self.assertEqual(lignes, [])
+
+
+class TestEcrituresConcurrentes(unittest.TestCase):
+    """Le pool de `_enrich_one` écrit depuis plusieurs threads à la fois."""
+
+    def test_lignes_jamais_entremelees(self):
+        class Lent(io.StringIO):
+            def write(self, texte):
+                # Force un changement de thread entre deux écritures.
+                time.sleep(0)
+                return super().write(texte)
+
+        sortie = Lent()
+        journal = JournalRejetsRugCheck(900)
+
+        def travail(i):
+            journal.noter(token=f"M{i}", symbole="S", raison="risque critique RugCheck : x",
+                          score=1.0)
+
+        with contextlib.redirect_stdout(sortie):
+            fils = [threading.Thread(target=travail, args=(i,)) for i in range(50)]
+            for f in fils:
+                f.start()
+            for f in fils:
+                f.join()
+        lignes = sortie.getvalue().splitlines()
+        self.assertEqual(len(lignes), 50)
+        self.assertEqual({lire_ligne(l)["token"] for l in lignes}, {f"M{i}" for i in range(50)})
 
 
 class TestPipeline(unittest.TestCase):

@@ -30,6 +30,7 @@ Ce module JOURNALISE seulement : il ne décide d'aucun rejet.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -37,6 +38,16 @@ from datetime import datetime, timezone
 from typing import Any
 
 PREFIXE = "[RugCheck] REJET "
+
+
+def _ecrire_stdout(ligne: str) -> None:
+    """Une seule écriture, retour à la ligne compris.
+
+    `print` écrit le texte PUIS le `\n` en deux appels : deux threads de
+    `_enrich_one` pouvaient entremêler leurs lignes dans bot.log.
+    """
+    sys.stdout.write(ligne + "\n")
+    sys.stdout.flush()
 
 
 def type_rejet(raison: Any) -> str | None:
@@ -83,7 +94,7 @@ class JournalRejetsRugCheck:
     """Écrit chaque rejet RugCheck une fois par (token, bras, type) et par fenêtre."""
 
     def __init__(
-        self, fenetre_s: float, ecrire: Callable[[str], None] = print,
+        self, fenetre_s: float, ecrire: Callable[[str], None] = _ecrire_stdout,
         horloge: Callable[[], float] = time.time,
     ):
         self.fenetre_s = fenetre_s
@@ -110,11 +121,12 @@ class JournalRejetsRugCheck:
             self._vus[cle] = maintenant
             if len(self._vus) > 5000:
                 self._purger(maintenant)
-        self._ecrire(formater(
-            token=token, symbole=symbole, type_=type_, score=score,
-            seuil=None if type_ == "critique" else seuil,
-            bras=bras, raison=raison, ts=maintenant,
-        ))
+            # Sous le verrou : deux rejets simultanés ne s'entremêlent pas.
+            self._ecrire(formater(
+                token=token, symbole=symbole, type_=type_, score=score,
+                seuil=None if type_ == "critique" else seuil,
+                bras=bras, raison=raison, ts=maintenant,
+            ))
         return True
 
     def _purger(self, maintenant: float) -> None:
