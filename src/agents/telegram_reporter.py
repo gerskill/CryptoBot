@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence
 
 from src.agents import _journal
+from src.notify.telegram import esc
 
 # Gain à partir duquel une sortie part SEULE et tout de suite. Calé sur les
 # taux d'atteinte mesurés (26 positions instrumentées) : +50 % est franchi par
@@ -69,6 +70,21 @@ ALERT_COOLDOWN_SECONDS = 3600.0
 
 # Cadence des rapports périodiques.
 REPORT_EVERY_SECONDS = 3600.0
+
+
+def _positions_du_compte(arm: Any) -> list[dict[str, Any]]:
+    """Positions clôturées du COMPTE COURANT du bras, comme le dashboard.
+
+    LE BUG ÉVITÉ (2026-12-13) : le rapport lisait `journal.read_positions()`
+    brut, donc tout l'historique d'avant le nouveau compte de 100 $ par bras
+    (PR #43). Ses trades, WR et P&L ne correspondaient pas au dashboard, qui
+    filtre par `PaperPortfolio._lignes_du_compte`. Sans portefeuille (bancs de
+    test), on garde le journal entier.
+    """
+    journal = getattr(arm, "journal", None)
+    rows = journal.read_positions() if journal is not None else []
+    filtre = getattr(getattr(arm, "portfolio", None), "_lignes_du_compte", None)
+    return filtre(rows) if callable(filtre) else rows
 
 
 def is_notable(pnl_pct: float, reason: str = "") -> bool:
@@ -115,8 +131,11 @@ class TelegramReporterAgent:
         envoye = False
         if self.inner is not None:
             try:
-                self.inner.send(message)
-                envoye = True
+                # `TelegramNotifier.send` ne lève pas : il renvoie False quand
+                # Telegram refuse. LE BUG ÉVITÉ (2026-12-13) : ce retour était
+                # ignoré et le journal disait `sent: true` pour un message
+                # perdu. `None` (notifieur qui ne renvoie rien) reste un succès.
+                envoye = self.inner.send(message) is not False
             except Exception as exc:  # noqa: BLE001
                 print(f"[Reporter] envoi {kind} impossible : {exc}")
         if self.log_path:
@@ -143,7 +162,7 @@ class TelegramReporterAgent:
         de l'information qui sera de toute façon republiée à la sortie.
         """
         self._queue(
-            f"🟢 <b>{position.symbol}</b> [{arm_name}] "
+            f"🟢 <b>{esc(position.symbol)}</b> [{esc(arm_name)}] "
             f"{position.size_usd:.2f} $ · SL {position.stop_loss_pct:g}%"
         )
 
@@ -162,8 +181,8 @@ class TelegramReporterAgent:
         """
         icone = "💰" if pnl_pct > 0 else "🔻"
         corps = (
-            f"{icone} <b>{position.symbol}</b> [{arm_name}] "
-            f"{pnl_pct:+.1f}% en {minutes:.0f} min — {reason}"
+            f"{icone} <b>{esc(position.symbol)}</b> [{esc(arm_name)}] "
+            f"{pnl_pct:+.1f}% en {minutes:.0f} min — {esc(reason)}"
         )
         if is_notable(pnl_pct, reason):
             return self._send(corps, "exit_notable")
@@ -183,7 +202,7 @@ class TelegramReporterAgent:
         le risque de saturation n'existe pas.
         """
         return self._send(
-            f"🚀 <b>{position.symbol}</b> [{arm_name}] franchit +{palier:.0f}% "
+            f"🚀 <b>{esc(position.symbol)}</b> [{esc(arm_name)}] franchit +{palier:.0f}% "
             f"(latent {pnl_pct:+.1f}%, reste "
             f"{position.remaining_fraction * 100:.0f}%)",
             "milestone",
@@ -200,7 +219,7 @@ class TelegramReporterAgent:
         recalibration de tampon n'est pas urgente au sens d'`is_notable` ; elle
         mérite sa propre file, pas la déduplication d'une alerte.
         """
-        self._queue(f"🧠 <b>{arm_name}</b> {message}")
+        self._queue(f"🧠 <b>{esc(arm_name)}</b> {message}")
 
     def report_alert(self, kind: str, message: str) -> bool:
         """Une alerte d'exploitation. Immédiate, mais DÉDUPLIQUÉE par `kind`.
@@ -214,7 +233,7 @@ class TelegramReporterAgent:
         if dernier is not None and maintenant - dernier < self.alert_cooldown:
             return False
         self._alerts_seen[kind] = maintenant
-        return self._send(f"⚠️ <b>{kind}</b>\n{message}", "alert")
+        return self._send(f"⚠️ <b>{esc(kind)}</b>\n{message}", "alert")
 
     # ------------------------------------------------------------- périodique
 
@@ -262,15 +281,14 @@ class TelegramReporterAgent:
         positions: list[dict[str, Any]] = []
         lignes: list[str] = []
         for arm in arms:
-            journal = getattr(arm, "journal", None)
-            rows = journal.read_positions() if journal is not None else []
+            rows = _positions_du_compte(arm)
             positions += rows
             if not rows:
                 continue
             gagnants = [r for r in rows if (r.get("pnl_usd") or 0) > 0]
             pnl = sum(r.get("pnl_usd") or 0 for r in rows)
             lignes.append(
-                f"  <b>{arm.name}</b> {len(rows)} trades · "
+                f"  <b>{esc(arm.name)}</b> {len(rows)} trades · "
                 f"WR {100 * len(gagnants) / len(rows):.0f}% · {pnl:+.2f} $"
             )
 
@@ -284,7 +302,7 @@ class TelegramReporterAgent:
         interval = pnl_per_trade_interval(positions)
 
         entete = [
-            "📊 <b>Rapport de flotte</b>",
+            "📊 <b>Rapport de flotte</b> (compte courant)",
             f"{len(positions)} trades · {len(gagnants)} gagnants · "
             f"WR {100 * len(gagnants) / len(positions):.1f}%",
             f"P&L {total:+.2f} $ · PF "

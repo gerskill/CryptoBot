@@ -109,7 +109,7 @@ from src.core import commandes as bot_commands
 from src.core.shadow import ShadowTracker
 from src.core.state import StateWriter, candidate_to_dict, position_to_dict
 from src.core.wallets import WalletRegistry
-from src.notify.telegram import TelegramNotifier
+from src.notify.telegram import TelegramNotifier, esc
 from src.pipeline import CollectedBatch, ScanPipeline, discovery_envelope
 
 PAPER_DEFAULT_CAPITAL = 1000.0
@@ -1102,9 +1102,9 @@ class AlphaLoop:
         for command in lecture.perimees:
             # Jamais en silence : un /STOP ignoré, l'utilisateur doit le savoir.
             print(f"⚠️ commande {command} périmée ignorée (> 15 min)")
-            self.telegram.send(f"⚠️ commande {command} périmée ignorée (> 15 min) : renvoyez-la si besoin.")
+            self.telegram.send(f"⚠️ commande {esc(command)} périmée ignorée (> 15 min) : renvoyez-la si besoin.")
         if from_phone:
-            self.telegram.send("📱 Commande reçue depuis l'iPhone : " + ", ".join(from_phone))
+            self.telegram.send("📱 Commande reçue depuis l'iPhone : " + esc(", ".join(from_phone)))
         for command in commands + from_phone:
             if command == "/STOP":
                 self._panic_exit()
@@ -1335,7 +1335,7 @@ class AlphaLoop:
             )
             print(f"🚨 SLOW RUG {symbole} — {verdict.reason}")
             self.telegram.send(
-                f"🚨 <b>Distribution du créateur</b> — ${symbole}\n{verdict.reason}\n"
+                f"🚨 <b>Distribution du créateur</b> — ${esc(symbole)}\n{esc(verdict.reason)}\n"
                 + ("Fermeture de toutes les positions." if self.dev_dump_panic_exit
                    else "Observation seule (dev_dump_panic_exit désactivé).")
             )
@@ -1736,7 +1736,7 @@ class AlphaLoop:
                 minutes_sans_prix = self._suivi_sans_prix().prix_absent(position.id)
                 if minutes_sans_prix is not None:
                     self.telegram.send(
-                        f"⚠️ <b>Position sans prix</b> — {arm.label} {position.symbol} : "
+                        f"⚠️ <b>Position sans prix</b> — {esc(arm.label)} {esc(position.symbol)} : "
                         f"aucun prix depuis {minutes_sans_prix:.0f} min. Aucune règle de sortie "
                         f"ne peut jouer ; fermée à -100 % au time stop "
                         f"+ {ZOMBIE_GRACE_MINUTES} min si le prix ne revient pas."

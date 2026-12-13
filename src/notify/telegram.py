@@ -4,6 +4,8 @@ Aucune notification ne doit pouvoir casser la boucle : toute erreur réseau est
 avalée et logguée. Le trading ne dépend jamais de la disponibilité de Telegram.
 """
 
+import html
+import re
 from typing import Any, Optional
 
 import requests
@@ -12,6 +14,26 @@ from src.core.masque_secrets import masquer
 
 BASE_URL = "https://api.telegram.org"
 REQUEST_TIMEOUT = 10
+
+# Réponse de Telegram quand le HTML du message est invalide (`<`, `>` ou `&` nu
+# dans un symbole de memecoin, un texte d'erreur...). Le message est alors
+# REFUSÉ en entier : sans repli, il disparaît sans bruit.
+ERREUR_HTML = "can't parse entities"
+
+
+def esc(valeur: Any) -> str:
+    """Échappe une valeur dynamique avant de l'insérer dans un message HTML.
+
+    LE BUG ÉVITÉ (2026-12-13) : aucun symbole n'était échappé. `A&W` ou `<3`
+    faisait refuser le message par Telegram, et dans le lot « 📋 Activité » un
+    seul symbole fautif faisait perdre les 25 lignes.
+    """
+    return html.escape(str(valeur), quote=False)
+
+
+def texte_brut(message: str) -> str:
+    """Version sans balises d'un message HTML, pour le repli sans `parse_mode`."""
+    return html.unescape(re.sub(r"</?(b|i|u|s|code|pre|a)(\s[^>]*)?>", "", message))
 
 
 class TelegramNotifier:
@@ -23,18 +45,22 @@ class TelegramNotifier:
         self.enabled = bool(bot_token and chat_id)
         self.session = requests.Session()
         self._update_offset: Optional[int] = None
+        # Dernière description d'erreur renvoyée par Telegram (None si succès).
+        self.derniere_erreur: Optional[str] = None
 
     def _api(
         self, method: str, params: dict[str, Any], timeout: int = REQUEST_TIMEOUT
     ) -> Optional[dict]:
         if not self.enabled:
             return None
+        self.derniere_erreur = None
         try:
             response = self.session.get(
                 f"{BASE_URL}/bot{self.bot_token}/{method}", params=params, timeout=timeout
             )
             body = response.json()
             if not body.get("ok"):
+                self.derniere_erreur = str(body.get("description") or "")
                 print(masquer(f"[Telegram] {method} : {body.get('description')}"))
                 return None
             return body.get("result")
@@ -46,21 +72,28 @@ class TelegramNotifier:
         return None
 
     def send(self, text: str, silent: bool = False) -> bool:
-        result = self._api(
-            "sendMessage",
-            {
-                "chat_id": self.chat_id,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-                "disable_notification": silent,
-            },
-        )
+        """Envoie en HTML ; si Telegram refuse le HTML, renvoie en texte brut.
+
+        Le repli rattrape ce qu'un appelant aurait oublié d'échapper : mieux
+        vaut un message sans gras qu'un message perdu.
+        """
+        params = {
+            "chat_id": self.chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "disable_notification": silent,
+        }
+        result = self._api("sendMessage", params)
+        if result is None and ERREUR_HTML in (self.derniere_erreur or "").lower():
+            params.pop("parse_mode")
+            params["text"] = texte_brut(text)
+            result = self._api("sendMessage", params)
         return result is not None
 
     def send_entry(self, position: Any) -> bool:
         return self.send(
-            f"🟢 <b>ENTRY [{position.mode}]</b> | ${position.symbol}\n"
+            f"🟢 <b>ENTRY [{position.mode}]</b> | ${esc(position.symbol)}\n"
             f"Score alpha : <b>{position.alpha_score}</b>\n"
             f"Taille : {position.size_usd:.2f} $ | Prix : ${position.entry_price:.8f}\n"
             f"SL : {position.stop_loss_pct}% | TP1 : +{position.take_profit_1}% "
@@ -71,9 +104,9 @@ class TelegramNotifier:
     def send_exit(self, position: Any, pnl_pct: float, reason: str, duration_min: float) -> bool:
         icon = "🔴" if pnl_pct < 0 else "🟢"
         return self.send(
-            f"{icon} <b>EXIT [{position.mode}]</b> | ${position.symbol}\n"
+            f"{icon} <b>EXIT [{position.mode}]</b> | ${esc(position.symbol)}\n"
             f"P&L : <b>{pnl_pct:+.1f}%</b> ({position.realized_pnl_usd:+.2f} $)\n"
-            f"Raison : {reason} | Durée : {duration_min:.0f} min\n"
+            f"Raison : {esc(reason)} | Durée : {duration_min:.0f} min\n"
             f"Score entrée : {position.alpha_score}"
         )
 
