@@ -33,6 +33,7 @@ from src.core.positions import (
     apply_exit,
     apply_scale_in,
     evaluate_exits,
+    is_aberrant_price,
     scale_in_eligible,
     update_water_marks,
 )
@@ -580,6 +581,13 @@ class PaperPortfolio:
         """
         position = self.positions.get(position_id)
         if position is None or price <= 0:
+            return []
+        if is_aberrant_price(position, price):
+            ratio = (price / position.entry_price) if position.entry_price > 0 else 0.0
+            print(
+                f"[Portfolio] ⚠️ prix aberrant ignoré sur {position.symbol} : "
+                f"{price:.6g} $ vs entrée {position.entry_price:.6g} $ (x{ratio:.1f})"
+            )
             return []
 
         position = update_water_marks(position, price)

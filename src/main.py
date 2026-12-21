@@ -94,6 +94,7 @@ from src.core.position_watch import (
 )
 from src.core.positions import (
     RUG_LIQUIDITY_DROP_PCT,
+    is_aberrant_price,
     evaluate_exits,
     scale_in_due,
     update_water_marks,
@@ -880,7 +881,7 @@ class AlphaLoop:
                     "budgets": {n: b.stats for n, b in self.budgets.items()},
                     "shadow_by_family": self.shadow.missed_rate_by_family(min_sample=1),
                     "entry_threshold": self.params.get("scan.alpha_score_entry_threshold", 75),
-                    "live_allowed": self.learning.live_mode_allowed(),
+                    "live_allowed": self._live_mode_allowed(),
                     "position_watch": (
                         watch_snapshot(self._position_watch, self._watch_metrics)
                         if getattr(self, "_position_watch", None) is not None
@@ -1779,6 +1780,13 @@ class AlphaLoop:
                 self.funnel.record_liquidity_alert(
                     arm.name, position, drop, acted=drop <= RUG_LIQUIDITY_DROP_PCT
                 )
+            if is_aberrant_price(position, price):
+                ratio = (price / position.entry_price) if position.entry_price > 0 else 0.0
+                print(
+                    f"[Monitor]{arm.label} ⚠️ {position.symbol} : prix aberrant ignoré "
+                    f"({price:.6g} $ vs entrée {position.entry_price:.6g} $, x{ratio:.1f})"
+                )
+                continue
             self._announce_milestones(arm, position, price)
 
             if verbose:
@@ -2685,6 +2693,11 @@ class AlphaLoop:
         self.reporter.flush_batch(force=True)
         self.reporter.report_periodic(self.arms, force=True)
 
+    def _live_mode_allowed(self) -> tuple[bool, str]:
+        if self.learning is None:
+            return False, "apprentissage désactivé sur le témoin"
+        return self.learning.live_mode_allowed()
+
     def _print_dashboard(self) -> None:
         """Deux blocs, et l'ordre compte.
 
@@ -2704,7 +2717,7 @@ class AlphaLoop:
         agg = self._aggregate_stats()
         history = self.params.get("learning.parameter_adjustment_history", []) or []
         last = history[-1] if history else None
-        allowed, why = self.learning.live_mode_allowed()
+        allowed, why = self._live_mode_allowed()
 
         print(f"\n┌{'─' * 60}┐")
         print(f"│ MEMECOIN ALPHA LOOP — DASHBOARD [{stats['mode']}]".ljust(61) + "│")

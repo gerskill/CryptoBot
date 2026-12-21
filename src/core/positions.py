@@ -6,12 +6,18 @@ liquidité en secondes ; l'évaluer après les take-profits garantirait de sorti
 sur un carnet déjà vide.
 """
 
+import math
 import time
 import uuid
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
 RUG_LIQUIDITY_DROP_PCT = -50.0
+
+# Garde-fou prix aberrant (ex. glitch API renvoyant ~560 $ pour un token à
+# 0,03 $, comme sur Warren le 02/12). Un prix > 100x la référence courante
+# en un seul tick est rejeté sans clôturer la position ni fausser les stats.
+MAX_PLAUSIBLE_PRICE_MULTIPLIER = 100.0
 
 
 @dataclass(frozen=True)
@@ -211,6 +217,28 @@ class Position:
 
     def duration_minutes(self, now: Optional[float] = None) -> float:
         return ((now or time.time()) - self.entry_time) / 60
+
+
+def is_aberrant_price(
+    position: Position,
+    price: float,
+    max_multiplier: float = MAX_PLAUSIBLE_PRICE_MULTIPLIER,
+) -> bool:
+    """Détecte un prix de marché manifestement faux (NaN, <= 0, ou saut > 100x).
+
+    Compare au plus haut connu (entry_price * (1 + high_water_pct / 100))
+    quand il dépasse entry_price, afin qu'un token qui monterait réellement
+    par paliers ne soit pas bloqué inutilement, tout en rejetant tout pic
+    instantané absurde (ex. x6 295 ou x21 743 sur Warren le 02/12).
+    """
+    if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+        return True
+    if position.entry_price <= 0:
+        return False
+    reference = position.entry_price
+    if position.high_water_pct > 0:
+        reference = max(reference, position.entry_price * (1.0 + position.high_water_pct / 100.0))
+    return (price / reference) > max_multiplier
 
 
 def _ladder_exits(position: Position, pnl: float) -> list[ExitAction]:
