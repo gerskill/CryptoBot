@@ -41,7 +41,26 @@ class TestConsensusAf(unittest.TestCase):
             self.assertEqual(e["overrides"][k], v)
 
     def test_ne_vote_pas_et_passe_apres_les_votants(self):
-        arms = bootstrap_arms(with_journals=False)
+        import tempfile
+
+        manifest_arms = []
+        for entry in _load("config/strategies.json")["arms"]:
+            if entry["name"] in ("baseline", "sniper", "fixes3", "consensus_af", "consensus"):
+                copy = dict(entry, enabled=True, paused=False)
+                if copy["name"] == "baseline":
+                    copy["capital_pct"] = 0.5
+                elif copy["name"] == "sniper":
+                    copy["capital_pct"] = 0.3
+                elif copy["name"] == "consensus":
+                    copy["capital_pct"] = 0.2
+                else:
+                    copy["capital_pct"] = 0.0
+                manifest_arms.append(copy)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "strategies.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"arms": manifest_arms}, fh)
+            arms = bootstrap_arms(manifest_path=path, with_journals=False)
         names = [a.name for a in arms]
         voters = {a.name for a in arms if a.is_voter}
         self.assertNotIn("consensus_af", voters)

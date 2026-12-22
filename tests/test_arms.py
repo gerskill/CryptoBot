@@ -554,6 +554,21 @@ class TestManifesteLivre(unittest.TestCase):
         for entry in consensus:
             self.assertGreaterEqual(entry.get("min_confluence", 0), 2)
 
+    def test_alignement_enabled_et_paused_sur_les_5_bras_actifs(self):
+        expected = {"baseline", "sniper", "quality", "entree_score", "entree_hasard"}
+        entries = arm_module.load_manifest()
+        enabled = [e for e in entries if e.get("enabled", True)]
+        disabled = [e for e in entries if not e.get("enabled", True)]
+        self.assertEqual({e["name"] for e in enabled}, expected)
+        self.assertEqual(len(disabled), 22)
+        for entry in enabled:
+            self.assertIs(entry.get("paused", False), False, entry["name"])
+        for entry in disabled:
+            self.assertIs(entry.get("paused"), True, entry["name"])
+            self.assertEqual(entry.get("capital_pct", 0.0), 0.0, entry["name"])
+        booted = bootstrap_arms(with_journals=False)
+        self.assertEqual({a.name for a in booted}, expected)
+
     def test_quality_et_consensus_plafonnent_take_profit_1_a_15(self):
         # Plafond, pas plancher : la borne globale est déjà (30, 300). [15, 15]
         # empêche le rejeu de reposer 40, 50, 75, 100 ou 150.
