@@ -62,16 +62,16 @@ def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     return value
 
 
-def _require_token(token: Optional[str] = None, authorization: Optional[str] = None) -> None:
+def _require_token(authorization: Optional[str] = None) -> None:
     """Compare en temps constant : une comparaison naïve fuit la longueur.
 
-    Le header `Authorization` est la voie normale ; `token` en query string
-    reste accepté en repli pour ne pas casser d'éventuels appels existants,
-    mais ne doit plus être utilisé par le dashboard lui-même.
+    Authentification exclusivement par en-tête `Authorization: Bearer <jeton>` :
+    jamais de jeton en query string (`?token=...`), qui fuiterait dans les logs
+    d'accès, l'historique du navigateur et les en-têtes Referer.
     """
     if API_TOKEN is None:
         return
-    candidate = _extract_bearer(authorization) or token
+    candidate = _extract_bearer(authorization)
     if candidate is None or not secrets.compare_digest(candidate.encode(), API_TOKEN.encode()):
         raise HTTPException(status_code=401, detail="jeton invalide ou absent")
 
@@ -464,7 +464,6 @@ def get_shadow(limit: int = 100, arm: Optional[str] = None) -> dict[str, Any]:
 @app.get("/api/params")
 def get_params(
     arm: Optional[str] = None,
-    token: Optional[str] = None,
     authorization: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     """Endpoint le plus sensible : il rend la STRATÉGIE COMPLÈTE.
@@ -472,7 +471,7 @@ def get_params(
     Les autres exposent des résultats ; celui-ci expose les règles. C'est le
     seul dont la fuite permet de reproduire le bot.
     """
-    _require_token(token, authorization)
+    _require_token(authorization)
     params = _read_json(settings.arm_paths(_resolve_arm(arm))["params"]) or {}
     history = (params.get("learning") or {}).get("parameter_adjustment_history", [])
     return {"params": params, "history": list(reversed(history))[:50]}
@@ -610,7 +609,7 @@ def post_prediction_request(
     demander la permission (preflight) : une page web tierce ne peut pas
     poster ici, le CORS n'autorisant que GET.
     """
-    _require_token(None, authorization)
+    _require_token(authorization)
     if x_cryptobbot != "1" or not (content_type or "").lower().startswith("application/json"):
         raise HTTPException(status_code=400, detail="en-tête X-CryptobBot ou type JSON manquant")
     return deposer_demande_prediction(payload)
@@ -667,7 +666,7 @@ def _data_dir_bot() -> str:
 def get_bot_commandes(authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
     """Commandes déposées que la boucle n'a pas encore lues, et le délai de péremption.
     Jeton par `Authorization` seulement : jamais dans l'URL."""
-    _require_token(None, authorization)
+    _require_token(authorization)
     return {"en_attente": boite_bot.en_attente(_data_dir_bot()),
             "expire_apres_s": boite_bot.EXPIRE_S, "actions": sorted(boite_bot.COMMANDES)}
 
@@ -686,7 +685,7 @@ def post_bot_commande(
     (si défini), en-tête `X-CryptobBot` et type JSON (un navigateur tiers doit
     passer par un preflight que le CORS refuse). Liste d'actions fermée.
     """
-    _require_token(None, authorization)
+    _require_token(authorization)
     if API_TOKEN is None and not _hote_local(host):
         # Sans jeton, seul l'accès local est admis : un tunnel sans jeton ne pilote pas le bot.
         raise HTTPException(status_code=403, detail="sans DASHBOARD_TOKEN, commande refusée hors accès local")

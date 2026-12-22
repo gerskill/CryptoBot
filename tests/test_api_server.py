@@ -310,3 +310,115 @@ class TestTradesRangeRapportHebdo(ApiTestCase):
         self._manifest([{"name": "baseline", "capital_pct": 1.0}])
         with self.assertRaises(HTTPException):
             self.server.get_trades_range(since="pas-une-date", arm="all")
+
+
+def _asgi_get(app, path: str, query: str = "", headers: dict | None = None) -> tuple[int, dict]:
+    """Appelle l'application FastAPI en ASGI pur (aucune dépendance httpx)."""
+    import asyncio
+
+    raw_headers = [(b"host", b"127.0.0.1")]
+    for k, v in (headers or {}).items():
+        raw_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": query.encode("latin-1"),
+        "headers": raw_headers,
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 8002),
+    }
+    status_code = 0
+    body = bytearray()
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        nonlocal status_code
+        if message["type"] == "http.response.start":
+            status_code = message["status"]
+        elif message["type"] == "http.response.body":
+            body.extend(message.get("body", b""))
+
+    asyncio.run(app(scope, receive, send))
+    return status_code, json.loads(body.decode("utf-8")) if body else {}
+
+
+class TestBearerAuthParams(ApiTestCase):
+    """Authentification `/api/params` : uniquement `Authorization: Bearer`, jamais `?token=`."""
+
+    def setUp(self):
+        super().setUp()
+        self._manifest([{"name": "baseline", "capital_pct": 1.0}])
+
+    def test_missing_authorization_header_returns_401(self):
+        from unittest import mock
+
+        with mock.patch.object(self.server, "API_TOKEN", "super-secret"):
+            status, _ = _asgi_get(self.server.app, "/api/params")
+        self.assertEqual(status, 401)
+
+    def test_query_string_token_is_rejected_with_401(self):
+        from unittest import mock
+
+        with mock.patch.object(self.server, "API_TOKEN", "super-secret"):
+            status, _ = _asgi_get(self.server.app, "/api/params", query="token=super-secret")
+        self.assertEqual(status, 401)
+
+    def test_openapi_schema_does_not_declare_query_token(self):
+        params = self.server.app.openapi()["paths"]["/api/params"]["get"].get("parameters", [])
+        query_names = {p["name"] for p in params if p.get("in") == "query"}
+        self.assertNotIn("token", query_names)
+
+    def test_invalid_bearer_or_wrong_scheme_returns_401(self):
+        from unittest import mock
+
+        with mock.patch.object(self.server, "API_TOKEN", "super-secret"):
+            for header in (
+                "Bearer wrong-token",
+                "Bearer ",
+                "Basic super-secret",
+                "Token super-secret",
+                "super-secret",
+            ):
+                status, _ = _asgi_get(
+                    self.server.app, "/api/params", headers={"Authorization": header}
+                )
+                self.assertEqual(status, 401, header)
+
+    def test_non_ascii_bearer_returns_401_not_500(self):
+        from unittest import mock
+        from fastapi import HTTPException
+
+        with mock.patch.object(self.server, "API_TOKEN", "super-secret"):
+            with self.assertRaises(HTTPException) as ctx:
+                self.server.get_params(authorization="Bearer jetón-é")
+        self.assertEqual(ctx.exception.status_code, 401)
+
+    def test_valid_bearer_header_returns_200(self):
+        from unittest import mock
+
+        with mock.patch.object(self.server, "API_TOKEN", "super-secret"):
+            status, payload = _asgi_get(
+                self.server.app,
+                "/api/params",
+                query="arm=baseline",
+                headers={"Authorization": "Bearer super-secret"},
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["params"]["version"], "test")
+
+    def test_no_api_token_configured_allows_local_access(self):
+        from unittest import mock
+
+        with mock.patch.object(self.server, "API_TOKEN", None):
+            status, payload = _asgi_get(
+                self.server.app, "/api/params", query="arm=baseline"
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["params"]["version"], "test")
