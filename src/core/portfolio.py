@@ -27,6 +27,7 @@ from src.core.journal import TradeJournal
 from src.core.models import Candidate
 from src.core.stats import longest_drawdown
 from src.core.positions import (
+    MIN_SPOT_LONG_PNL_PCT,
     cost_vs_entry,
     ExitAction,
     Position,
@@ -34,6 +35,7 @@ from src.core.positions import (
     apply_scale_in,
     evaluate_exits,
     is_aberrant_price,
+    is_total_loss_exit,
     scale_in_eligible,
     update_water_marks,
 )
@@ -536,11 +538,18 @@ class PaperPortfolio:
         Le frais d'entrée a déjà quitté le cash. Le journal et la série de
         pertes le comptent, sinon un gain de prix plus petit que ce frais
         remet le compteur à zéro et la notification annonce un gain.
+
+        Plancher spot long : une jambe ne peut jamais perdre plus de -100 %
+        de sa mise. Lorsque ce plancher s'applique avec un frais d'entrée déjà
+        débité (`buy-leg-v1`), `cash_pnl` est ajusté pour que la perte cash
+        totale reste bornée à la mise et recolle exactement au journal.
         """
         on_stake = cost_vs_entry(cost_pct, price, position.entry_price)
-        price_pnl = position.pnl_pct(price) - on_stake
+        price_pnl = max(MIN_SPOT_LONG_PNL_PCT, position.pnl_pct(price) - on_stake)
         entry_drag = position.entry_cost_pct if position.entry_cost_version else 0.0
-        return price_pnl, price_pnl - entry_drag, on_stake + entry_drag
+        journal_pnl = max(MIN_SPOT_LONG_PNL_PCT, price_pnl - entry_drag)
+        cash_pnl = journal_pnl + entry_drag
+        return cash_pnl, journal_pnl, on_stake + entry_drag
 
     def quote_final_cost(self, position: Position, price: float) -> Optional[Any]:
         """Devis de la jambe finale, sans rien modifier.
@@ -599,17 +608,22 @@ class PaperPortfolio:
             if fraction <= 1e-9:
                 continue
 
+            total_loss = is_total_loss_exit(action.reason)
+            effective_price = 0.0 if total_loss else price
+
             # COÛT RÉEL, MESURÉ UNE SEULE FOIS PAR POSITION, SUR LA JAMBE
             # FINALE. `action.is_final` implique `fraction == remaining_fraction`
             # (voir `evaluate_exits`) : c'est le seul point où « ce qui sort »
             # coïncide avec « tout ce qui reste », donc le seul où mesurer
             # coûte un devis unique plutôt qu'un par jambe partielle (TP1,
             # TP2). Les jambes partielles restent au prix nu, comme avant.
+            # Sur un RUG_PULL / HONEYPOT (pool vidé / invendable), aucun devis
+            # de sortie n'est pris : la part restante est comptée à -100 %.
             exit_cost = None
             cost_pct = 0.0
             round_trip_pct = None
             cost_estimated = False
-            if not action.is_final and self.partial_cost_estimator is not None:
+            if not total_loss and not action.is_final and self.partial_cost_estimator is not None:
                 # JAMBE PARTIELLE (TP1, TP2) : pas de devis — l'ADR 009 tient,
                 # un devis par jambe coûterait une requête Jupiter à 1 req/s.
                 # On déduit la médiane des coûts DÉJÀ mesurés sur ce bras,
@@ -623,7 +637,7 @@ class PaperPortfolio:
                 if estime is not None:
                     cost_pct = estime
                     cost_estimated = True
-            if action.is_final and (
+            if not total_loss and action.is_final and (
                 prepared_final_cost is not PREPARED_UNSET or self.exit_fee_measurer is not None
             ):
                 # Notionnel COURANT, pas `size_usd` (figé à l'entrée) : sur une
@@ -654,9 +668,9 @@ class PaperPortfolio:
                     round_trip_pct = None
 
             price_pnl, journal_pnl, realized_cost = self._exit_pnl(
-                position, price, cost_pct
+                position, effective_price, cost_pct
             )
-            position = apply_exit(position, action, price, cost_pct=realized_cost)
+            position = apply_exit(position, action, effective_price, cost_pct=realized_cost)
             self.positions[position_id] = position
 
             if self._du_compte(position):
@@ -673,7 +687,7 @@ class PaperPortfolio:
                 rows.append(
                     self.journal.record_exit(
                         position=position,
-                        exit_price=price,
+                        exit_price=effective_price,
                         pnl_pct=journal_pnl,
                         fraction=fraction,
                         reason=action.reason,
@@ -697,7 +711,7 @@ class PaperPortfolio:
                 )
 
             if not position.is_open:
-                self._finalize(position, price)
+                self._finalize(position, effective_price)
                 break
 
         if not rows:
@@ -901,23 +915,28 @@ class PaperPortfolio:
         sortie finale normale, pas en dessous.
         """
         position = self.positions.get(position_id)
-        if position is None or price <= 0:
+        total_loss = is_total_loss_exit(reason)
+        if position is None or (not total_loss and price <= 0):
             return None
 
         fraction = position.remaining_fraction
+        effective_price = 0.0 if total_loss else price
 
         cost_pct = 0.0
         round_trip_pct = None
-        if exit_cost is PREPARED_UNSET:
-            exit_cost = self.quote_final_cost(position, price)
-        if exit_cost is not None:
-            cost_pct, round_trip_pct = exit_leg_pct(
-                exit_cost, position.entry_impact_charged
-            )
+        if total_loss:
+            exit_cost = None
+        else:
+            if exit_cost is PREPARED_UNSET:
+                exit_cost = self.quote_final_cost(position, effective_price)
+            if exit_cost is not None:
+                cost_pct, round_trip_pct = exit_leg_pct(
+                    exit_cost, position.entry_impact_charged
+                )
 
-        price_pnl, journal_pnl, realized_cost = self._exit_pnl(position, price, cost_pct)
+        price_pnl, journal_pnl, realized_cost = self._exit_pnl(position, effective_price, cost_pct)
         position = apply_exit(
-            position, ExitAction(fraction, reason, is_final=True), price, cost_pct=realized_cost
+            position, ExitAction(fraction, reason, is_final=True), effective_price, cost_pct=realized_cost
         )
         self.positions[position_id] = position
         if self._du_compte(position):
@@ -925,7 +944,7 @@ class PaperPortfolio:
 
         row = self.journal.record_exit(
             position=position,
-            exit_price=price,
+            exit_price=effective_price,
             pnl_pct=journal_pnl,
             fraction=fraction,
             reason=reason,
@@ -938,7 +957,7 @@ class PaperPortfolio:
                 position.entry_cost_pct if position.entry_cost_version else None
             ),
         )
-        self._finalize(position, price)
+        self._finalize(position, effective_price)
         return row
 
     def close_worthless(self, position_id: str, reason: str) -> Optional[dict[str, Any]]:

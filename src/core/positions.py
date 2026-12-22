@@ -350,6 +350,14 @@ def evaluate_exits(
 
 
 MAX_EXIT_COST_PCT = 100.0
+MIN_SPOT_LONG_PNL_PCT = -100.0
+TOTAL_LOSS_EXIT_PREFIXES = ("RUG_PULL", "HONEYPOT")
+
+
+def is_total_loss_exit(reason: str) -> bool:
+    """Vrai pour un rug pull / honeypot irrécupérable : la part restante vaut 0 (-100 %)."""
+    upper = (reason or "").strip().upper()
+    return upper.startswith(TOTAL_LOSS_EXIT_PREFIXES)
 
 
 def cost_vs_entry(cost_pct: float, price: float, entry_price: float) -> float:
@@ -364,10 +372,12 @@ def cost_vs_entry(cost_pct: float, price: float, entry_price: float) -> float:
     # Jupiter sur un pool vidé peut annoncer un coût > 100 % du montant
     # revendu. Impossible en vrai : au pire la revente rapporte 0. On plafonne
     # à 100 % pour que la perte d'une position ne dépasse jamais sa mise.
-    cost_pct = min(float(cost_pct or 0.0), MAX_EXIT_COST_PCT)
-    if not cost_pct or entry_price <= 0 or price <= 0:
-        return float(cost_pct or 0.0)
-    return float(cost_pct) * (price / entry_price)
+    cost_pct = max(0.0, min(float(cost_pct or 0.0), MAX_EXIT_COST_PCT))
+    if not cost_pct or entry_price <= 0:
+        return cost_pct
+    if price <= 0:
+        return 0.0
+    return cost_pct * (price / entry_price)
 
 
 def apply_exit(
@@ -382,7 +392,10 @@ def apply_exit(
     jamais recalculé depuis ce module.
     """
     fraction = min(action.fraction, position.remaining_fraction)
-    pnl_pct = position.pnl_pct(price) - cost_pct
+    if is_total_loss_exit(action.reason):
+        pnl_pct = MIN_SPOT_LONG_PNL_PCT
+    else:
+        pnl_pct = max(MIN_SPOT_LONG_PNL_PCT, position.pnl_pct(price) - cost_pct)
     realized = position.size_usd * fraction * pnl_pct / 100
 
     updates = {

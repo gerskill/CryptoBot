@@ -184,15 +184,21 @@ class TestManifeste(unittest.TestCase):
     def test_production(self):
         doc = _manifeste_production()
         bras = {a["name"]: a for a in doc["arms"]}
+        gel = bool(doc.get("_note_gel_mesure"))
         for nom in PAUSES:
             self.assertIs(bras[nom].get("paused"), True, nom)
-            self.assertTrue(bras[nom].get("enabled", True), nom)
+            if gel:
+                self.assertIs(bras[nom].get("enabled"), False, nom)
+            else:
+                self.assertTrue(bras[nom].get("enabled", True), nom)
             self.assertTrue(bras[nom]["role_label"].startswith("En pause"), nom)
         actifs = [a for a in doc["arms"] if a.get("enabled", True) and not a.get("paused")]
-        if doc.get("_note_gel_mesure"):
-            # Gel de mesure du 28/11 au 12/12 (gerskill/CryptoBot#55) : seuls 5 bras restent actifs,
-            # tous figés. Hors gel, le manifeste des familles en compte 20.
+        if gel:
+            # Gel de mesure : seuls les 5 bras actifs sont `enabled: true` et non en pause ;
+            # les 22 autres sont alignés en `enabled: false, paused: true`.
             self.assertEqual({a["name"] for a in actifs}, GEL_ACTIFS)
+            enabled = [a for a in doc["arms"] if a.get("enabled", True)]
+            self.assertEqual({a["name"] for a in enabled}, GEL_ACTIFS)
             self.assertTrue(all(a.get("learning") is False for a in doc["arms"]), "apprentissage figé partout")
         else:
             self.assertEqual(len(actifs), 20)

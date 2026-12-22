@@ -44,6 +44,7 @@ def candidate(symbol, liquidity=50000, volume=20000, age=3.0):
         token_address=f"addr_{symbol}", symbol=symbol, name=symbol, chain="solana",
         price_usd=1.0, liquidity_usd=liquidity, volume_1h=volume, age_hours=age,
         pair_address=f"pair_{symbol}",
+        rugcheck_score=90.0, mint_authority_revoked=True, freeze_authority_revoked=True,
     )
 
 

@@ -836,7 +836,8 @@ class ScanPipeline:
                 if pct is not None:
                     updates["top_holder_pct"] = pct
 
-        self._audit_cache[candidate.token_address] = (time.time(), updates)
+        if report is not None:
+            self._audit_cache[candidate.token_address] = (time.time(), updates)
         return candidate.with_fields(**updates)
 
     def _repli_manipulation(self, candidates: list[Candidate]) -> list[Candidate]:
@@ -1047,8 +1048,12 @@ class ScanPipeline:
             if max_age is not None and c.age_hours > max_age:
                 return f"âge {c.age_hours:.1f}h > {max_age}h"
 
-        if c.rugcheck_score is not None and c.rugcheck_score < f.get("min_rugcheck_score", 70):
-            return f"rugcheck {c.rugcheck_score} < {f.get('min_rugcheck_score')}"
+        min_rc = f.get("min_rugcheck_score", 70)
+        if min_rc is not None and min_rc > 0:
+            if c.rugcheck_score is None:
+                return "rugcheck indisponible (fail-closed)"
+            if c.rugcheck_score < min_rc:
+                return f"rugcheck {c.rugcheck_score} < {min_rc}"
 
         if c.holders is not None and c.holders < f.get("min_holders", 75):
             return f"holders {c.holders} < {f.get('min_holders')}"
@@ -1071,10 +1076,15 @@ class ScanPipeline:
         if c.lp_locked_pct is not None and c.lp_locked_pct < min_lp_locked:
             return f"LP verrouillée {c.lp_locked_pct:.0f}% < {min_lp_locked}%"
 
-        if c.mint_authority_revoked is False:
-            return "mint authority active"
-        if c.freeze_authority_revoked is False:
-            return "freeze authority active"
+        if f.get("require_authorities_revoked", True):
+            if c.mint_authority_revoked is False:
+                return "mint authority active"
+            if c.mint_authority_revoked is not True:
+                return "mint authority inconnue (fail-closed)"
+            if c.freeze_authority_revoked is False:
+                return "freeze authority active"
+            if c.freeze_authority_revoked is not True:
+                return "freeze authority inconnue (fail-closed)"
 
         min_smart = f.get("min_smart_money_buys_30min", 0)
         if c.smart_money_buys_30m is not None and c.smart_money_buys_30m < min_smart:
