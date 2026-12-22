@@ -95,6 +95,7 @@ from src.core.position_watch import (
 from src.core.positions import (
     RUG_LIQUIDITY_DROP_PCT,
     is_aberrant_price,
+    is_total_loss_exit,
     evaluate_exits,
     scale_in_due,
     update_water_marks,
@@ -1573,7 +1574,10 @@ class AlphaLoop:
         final_cost = PREPARED_UNSET
         scale_check = PREPARED_UNSET
         scale_add = None
-        if any(action.is_final for action in actions) and portfolio.exit_fee_measurer is not None:
+        if (
+            any(action.is_final and not is_total_loss_exit(action.reason) for action in actions)
+            and portfolio.exit_fee_measurer is not None
+        ):
             final_cost = portfolio.quote_final_cost(position, price)
         elif (
             not actions
@@ -1820,7 +1824,7 @@ class AlphaLoop:
                 )
             for row in rows:
                 self.funnel.record_exit(
-                    arm.name, position, price, row["exit_reason"],
+                    arm.name, position, row["exit_price"], row["exit_reason"],
                     row["pnl_pct"], drop,
                 )
                 laisse = (position.high_water_pct or 0) - row["pnl_pct"]

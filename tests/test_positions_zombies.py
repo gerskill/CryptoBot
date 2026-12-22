@@ -200,17 +200,16 @@ class TestPositionsSansPrix(unittest.TestCase):
         self.assertEqual(self.portfolio.consecutive_losses, 1)
         self.assertEqual(self.portfolio.closed_count, 1)
 
-    def test_frais_d_entree_deja_payes_comptes_dans_la_jambe_finale(self):
+    def test_frais_d_entree_deja_payes_plafonnes_a_moins_100_en_spot_long(self):
         position = self.portfolio.positions[self.position.id]
         self.portfolio.positions[self.position.id] = replace(
             position, entry_cost_version="buy-leg-v1", entry_cost_pct=3.0,
             entry_time=time.time() - self._age_zombie() * 60,
         )
         self.loop._monitor_arm(self.arm, verbose=False)
-        # `read_all` plafonne à -100 à la lecture : on lit la ligne brute.
         with open(self.journal.path, encoding="utf-8") as handle:
             brute = json.loads(handle.readline())
-        self.assertAlmostEqual(brute["pnl_pct"], -103.0, places=1)
+        self.assertAlmostEqual(brute["pnl_pct"], -100.0, places=1)
 
     def test_une_erreur_de_fermeture_ne_tue_pas_la_boucle(self):
         self._vieillir(self._age_zombie())
@@ -233,15 +232,15 @@ class TestPositionsSansPrix(unittest.TestCase):
 
     def test_capital_reconstruit_du_journal_egale_le_capital_vivant_avec_frais_d_entree(self):
         self._zombie_avec_frais_d_entree()
-        self.assertAlmostEqual(self.portfolio.capital, 897.0, places=2)
+        self.assertAlmostEqual(self.portfolio.capital, 900.0, places=2)
         refait = PaperPortfolio(capital=1000.0, journal=self.journal)
         self.assertAlmostEqual(refait.capital, self.portfolio.capital, places=2)
 
-    def test_read_positions_garde_les_frais_d_entree_du_zombie(self):
+    def test_read_positions_plafonne_le_zombie_a_moins_100(self):
         self._zombie_avec_frais_d_entree()
         positions = self.journal.read_positions()
-        self.assertAlmostEqual(positions[0]["pnl_pct"], -103.0, places=1)
-        self.assertAlmostEqual(positions[0]["pnl_usd"], -103.0, places=1)
+        self.assertAlmostEqual(positions[0]["pnl_pct"], -100.0, places=1)
+        self.assertAlmostEqual(positions[0]["pnl_usd"], -100.0, places=1)
 
     def test_ligne_ancienne_sans_frais_d_entree_reste_plafonnee_a_moins_100(self):
         from src.core.journal import correct_legacy_cost
