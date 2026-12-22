@@ -31,7 +31,7 @@ MIN_PNL_PCT = -100.0
 def correct_legacy_cost(row: dict[str, Any]) -> dict[str, Any]:
     row = _correct_legacy_cost(row)
     pnl = row.get("pnl_pct")
-    if isinstance(pnl, (int, float)) and pnl < MIN_PNL_PCT:
+    if row.get("entry_price") and isinstance(pnl, (int, float)) and pnl < MIN_PNL_PCT:
         usd = row.get("pnl_usd") or 0.0
         row.setdefault("pnl_pct_journal", pnl)
         row.setdefault("pnl_usd_journal", usd)
