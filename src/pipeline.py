@@ -29,6 +29,7 @@ from src.apis.rugcheck import RugCheckAPI
 from src.apis.twitter import TwitterAPI
 from src.core.cache import RUGPULL_BLACKLIST_HOURS, TokenCache
 from src.core.journal import TradeJournal
+from src.core.journal_rugcheck import JournalRejetsRugCheck
 from src.core.models import Candidate, ScanResult
 from src.core.params import ParamsStore
 from src.core.scoring import score_candidates
@@ -328,6 +329,9 @@ class ScanPipeline:
         self.journal = journal
         self.shadow = shadow
         self._audit_cache: dict[str, tuple[float, dict]] = {}
+        # Une ligne `[RugCheck] REJET {json}` par rejet, quel que soit `verbose`
+        # (voir src/core/journal_rugcheck.py). Fenêtre = durée du cache d'audit.
+        self.journal_rugcheck = JournalRejetsRugCheck(AUDIT_TTL_SECONDS)
         # Source `mature` (opt-in) : adresses issues du classement GMGN 24 h,
         # rafraîchies tous les `refresh_cycles` cycles seulement.
         self._mature_addresses: list[str] = []
@@ -744,6 +748,12 @@ class ScanPipeline:
                 updates["dev_wallet_pct"] = report.dev_wallet_pct
             if report.has_critical_risk:
                 updates["rejected_reason"] = f"risque critique RugCheck : {report.risks}"
+                # Ici, et pas seulement à l'évaluation : c'est le seul endroit
+                # qui voit l'audit FRAIS. Le cache le rejoue ensuite sans trace.
+                self.journal_rugcheck.noter(
+                    token=candidate.token_address, symbole=candidate.symbol,
+                    raison=updates["rejected_reason"], score=report.safety_score,
+                )
                 self._audit_cache[candidate.token_address] = (time.time(), updates)
                 return candidate.with_fields(**updates)
 
@@ -1011,6 +1021,7 @@ class ScanPipeline:
             reason = candidate.rejected_reason or self._rejection_reason(candidate, filters)
             if reason:
                 rejected.append(candidate.with_fields(rejected_reason=reason))
+                self._journaliser_rejet_rugcheck(candidate, reason, filters, label)
                 continue
             kept.append(candidate)
 
@@ -1022,6 +1033,25 @@ class ScanPipeline:
             for candidate in rejected[:5]:
                 print(f"    ❌{label} {candidate.symbol:>10} — {candidate.rejected_reason}")
         return kept, rejected
+
+    def _journaliser_rejet_rugcheck(
+        self, candidate: Candidate, reason: str, filters: dict, label: str
+    ) -> None:
+        """Seul effet de bord des filtres : une ligne de journal, dédoublonnée.
+
+        Avant, seuls les 5 premiers rejets d'un bras s'affichaient, et
+        seulement en mode verbeux : un rejet RugCheck ne laissait presque
+        jamais de trace dans logs/bot.log (mesure du 2026-11-28). Un rejet
+        critique vaut pour tous les bras (`*`) ; un rejet de score dépend du
+        seuil du bras.
+        """
+        critique = reason.startswith("risque critique RugCheck")
+        bras = "*" if critique else (label.strip(" []") or "temoin")
+        self.journal_rugcheck.noter(
+            token=candidate.token_address, symbole=candidate.symbol, raison=reason,
+            score=candidate.rugcheck_score, seuil=filters.get("min_rugcheck_score", 70),
+            bras=bras,
+        )
 
     def _rejection_reason(self, c: Candidate, f: dict) -> Optional[str]:
         """None = candidat accepté. Les données absentes ne rejettent pas.
